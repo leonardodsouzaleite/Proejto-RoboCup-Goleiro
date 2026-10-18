@@ -7,6 +7,8 @@ import itertools
 import math
 from dataclasses import dataclass, field
 
+import pygame
+
 
 Position = tuple[float, float]
 Velocity = tuple[float, float]
@@ -20,6 +22,23 @@ CUSTO_DASH = 100.0
 
 X_MIN, X_MAX = -52.5, -36.0
 Y_MIN, Y_MAX = -10.0, 10.0
+
+WINDOW_WIDTH = 1280
+WINDOW_HEIGHT = 850
+FIELD_RECT = pygame.Rect(160, 112, 528, 640)
+HUD_RECT = pygame.Rect(740, 112, 484, 640)
+
+COLOR_BACKGROUND = (20, 28, 31)
+COLOR_PANEL = (31, 41, 43)
+COLOR_FIELD = (35, 91, 62)
+COLOR_FIELD_LINE = (196, 220, 190)
+COLOR_TEXT = (234, 239, 224)
+COLOR_MUTED = (158, 177, 163)
+COLOR_KEEPER = (80, 192, 235)
+COLOR_BALL = (248, 147, 70)
+COLOR_BALL_PATH = (247, 191, 112)
+COLOR_PLAN = (240, 220, 114)
+COLOR_EXECUTED = (95, 218, 160)
 
 # Direcoes unitarias: cada dash desloca no maximo V_MAX_GOLEIRO metros/ciclo.
 RAIZES_DIRECOES: tuple[tuple[str, float, float], ...] = (
@@ -308,6 +327,167 @@ def imprimir_solucao(
     )
 
 
+def para_tela(posicao: Position) -> tuple[int, int]:
+    x, y = posicao
+    px = FIELD_RECT.left + (x - X_MIN) / (X_MAX - X_MIN) * FIELD_RECT.width
+    py = FIELD_RECT.bottom - (y - Y_MIN) / (Y_MAX - Y_MIN) * FIELD_RECT.height
+    return round(px), round(py)
+
+
+def desenhar_texto(
+    surface: pygame.Surface,
+    font: pygame.font.Font,
+    texto: str,
+    posicao: tuple[int, int],
+    cor: tuple[int, int, int] = COLOR_TEXT,
+) -> None:
+    surface.blit(font.render(texto, True, cor), posicao)
+
+
+def desenhar_visualizacao(
+    screen: pygame.Surface,
+    fonts: dict[str, pygame.font.Font],
+    caminho: list[No],
+    interseccao: Position,
+    indice_atual: int,
+) -> None:
+    screen.fill(COLOR_BACKGROUND)
+    desenhar_texto(screen, fonts["title"], "ROBOCUP 2D  /  PLANEJAMENTO DO GOLEIRO", (56, 34))
+    desenhar_texto(
+        screen,
+        fonts["small"],
+        "A* calcula a rota; cada tecla revela o proximo ciclo",
+        (57, 68),
+        COLOR_MUTED,
+    )
+
+    pygame.draw.rect(screen, COLOR_FIELD, FIELD_RECT, border_radius=3)
+    pygame.draw.rect(screen, COLOR_FIELD_LINE, FIELD_RECT, width=2, border_radius=3)
+
+    # Grade metrificada, com eixos proporcionais as coordenadas do campo.
+    for x in range(-50, -36, 2):
+        start = para_tela((float(x), Y_MIN))
+        end = para_tela((float(x), Y_MAX))
+        pygame.draw.line(screen, (65, 119, 83), start, end, 1)
+        desenhar_texto(screen, fonts["tiny"], str(x), (start[0] - 10, FIELD_RECT.bottom + 8), COLOR_MUTED)
+    for y in range(-8, 11, 2):
+        start = para_tela((X_MIN, float(y)))
+        end = para_tela((X_MAX, float(y)))
+        pygame.draw.line(screen, (65, 119, 83), start, end, 1)
+        desenhar_texto(screen, fonts["tiny"], str(y), (FIELD_RECT.left - 27, start[1] - 8), COLOR_MUTED)
+
+    # Projecao completa da bola, incluindo atrito, do estado inicial ao alvo.
+    bola_projetada = [
+        para_tela(posicao_bola_no_ciclo(caminho[0].estado[3], caminho[0].estado[4], ciclo))
+        for ciclo in range(len(caminho))
+    ]
+    if len(bola_projetada) > 1:
+        pygame.draw.lines(screen, COLOR_BALL_PATH, False, bola_projetada, 2)
+        for ponto in bola_projetada[1:]:
+            pygame.draw.circle(screen, COLOR_BALL_PATH, ponto, 3)
+
+    # Plano completo e trecho ja executado sao diferenciados pela cor.
+    pontos_plano = [para_tela(no.estado[0]) for no in caminho]
+    if len(pontos_plano) > 1:
+        pygame.draw.lines(screen, COLOR_PLAN, False, pontos_plano, 3)
+        executados = pontos_plano[: indice_atual + 1]
+        if len(executados) > 1:
+            pygame.draw.lines(screen, COLOR_EXECUTED, False, executados, 4)
+    for numero, ponto in enumerate(pontos_plano[1:], start=1):
+        pygame.draw.circle(screen, COLOR_PLAN, ponto, 4)
+        desenhar_texto(screen, fonts["tiny"], str(numero), (ponto[0] + 7, ponto[1] - 15), COLOR_TEXT)
+
+    alvo_px = para_tela(interseccao)
+    raio_catch_px = round(ALCANCE_CATCH * FIELD_RECT.width / (X_MAX - X_MIN))
+    pygame.draw.circle(screen, (246, 221, 113), alvo_px, raio_catch_px, 1)
+    pygame.draw.circle(screen, COLOR_PLAN, alvo_px, 7, 2)
+
+    no_atual = caminho[indice_atual]
+    pos_goleiro, _, _, pos_bola, _ = no_atual.estado
+    goleiro_px = para_tela(pos_goleiro)
+    bola_px = para_tela(pos_bola)
+    pygame.draw.circle(screen, (15, 41, 54), goleiro_px, 15)
+    pygame.draw.circle(screen, COLOR_KEEPER, goleiro_px, 12)
+    pygame.draw.circle(screen, COLOR_TEXT, goleiro_px, 12, 2)
+    pygame.draw.circle(screen, (72, 42, 28), bola_px, 9)
+    pygame.draw.circle(screen, COLOR_BALL, bola_px, 7)
+
+    # Painel de leitura do estado atual e dos valores efetivamente calculados.
+    pygame.draw.rect(screen, COLOR_PANEL, HUD_RECT, border_radius=5)
+    pygame.draw.rect(screen, (72, 91, 83), HUD_RECT, width=1, border_radius=5)
+    x_text = HUD_RECT.left + 22
+    desenhar_texto(screen, fonts["heading"], "ESTADO DA BUSCA", (x_text, HUD_RECT.top + 22))
+    desenhar_texto(screen, fonts["small"], f"Ciclo atual   {no_atual.g} / {caminho[-1].g}", (x_text, HUD_RECT.top + 68), COLOR_MUTED)
+    desenhar_texto(screen, fonts["small"], "Acao executada", (x_text, HUD_RECT.top + 110), COLOR_MUTED)
+    acao = "catch" if indice_atual == len(caminho) - 1 else no_atual.acao
+    desenhar_texto(screen, fonts["body"], acao, (x_text, HUD_RECT.top + 135), COLOR_PLAN)
+
+    desenhar_texto(screen, fonts["small"], f"g(x)  {no_atual.g:.3f} ciclos", (x_text, HUD_RECT.top + 198))
+    desenhar_texto(screen, fonts["small"], f"h(x)  {no_atual.h:.3f} ciclos", (x_text, HUD_RECT.top + 230))
+    desenhar_texto(screen, fonts["small"], f"f(x)  {no_atual.f:.3f} ciclos", (x_text, HUD_RECT.top + 262))
+
+    estamina = no_atual.estado[2]
+    desenhar_texto(screen, fonts["small"], f"Estamina  {estamina:.0f}", (x_text, HUD_RECT.top + 318))
+    barra = pygame.Rect(x_text, HUD_RECT.top + 347, 294, 9)
+    pygame.draw.rect(screen, (54, 69, 64), barra, border_radius=4)
+    preenchimento = barra.copy()
+    preenchimento.width = round(barra.width * estamina / ESTAMINA_INICIAL)
+    if preenchimento.width:
+        pygame.draw.rect(screen, COLOR_EXECUTED, preenchimento, border_radius=4)
+
+    desenhar_texto(screen, fonts["small"], "P_interseccao", (x_text, HUD_RECT.top + 390), COLOR_MUTED)
+    desenhar_texto(screen, fonts["small"], f"({interseccao[0]:.3f}, {interseccao[1]:.3f}) m", (x_text, HUD_RECT.top + 414))
+
+    pygame.draw.line(screen, (72, 91, 83), (x_text, HUD_RECT.top + 462), (HUD_RECT.right - 22, HUD_RECT.top + 462), 1)
+    status = "PLANO CONCLUIDO" if indice_atual == len(caminho) - 1 else "AGUARDANDO COMANDO"
+    status_cor = COLOR_EXECUTED if indice_atual == len(caminho) - 1 else COLOR_PLAN
+    desenhar_texto(screen, fonts["tiny"], status, (x_text, HUD_RECT.top + 478), status_cor)
+    desenhar_texto(screen, fonts["tiny"], "ESPACO / SETA DIREITA  avancar", (x_text, HUD_RECT.top + 510), COLOR_MUTED)
+    desenhar_texto(screen, fonts["tiny"], "ESC  sair", (x_text, HUD_RECT.top + 534), COLOR_MUTED)
+
+    # Legenda junto ao campo.
+    legenda_y = FIELD_RECT.bottom + 34
+    desenhar_texto(screen, fonts["tiny"], "GOLEIRO", (FIELD_RECT.left + 4, legenda_y), COLOR_KEEPER)
+    desenhar_texto(screen, fonts["tiny"], "BOLA", (FIELD_RECT.left + 104, legenda_y), COLOR_BALL)
+    desenhar_texto(screen, fonts["tiny"], "ROTA A*", (FIELD_RECT.left + 174, legenda_y), COLOR_PLAN)
+    desenhar_texto(screen, fonts["tiny"], "TRECHO EXECUTADO", (FIELD_RECT.left + 265, legenda_y), COLOR_EXECUTED)
+
+
+def executar_visualizacao(
+    caminho: list[No],
+    interseccao: Position,
+) -> None:
+    pygame.init()
+    pygame.display.set_caption("RoboCup 2D - Planejamento do Goleiro com A*")
+    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    fonts = {
+        "title": pygame.font.SysFont("dejavusans", 24, bold=True),
+        "heading": pygame.font.SysFont("dejavusans", 17, bold=True),
+        "body": pygame.font.SysFont("dejavusans", 18, bold=True),
+        "small": pygame.font.SysFont("dejavusans", 15),
+        "tiny": pygame.font.SysFont("dejavusans", 12),
+    }
+    clock = pygame.time.Clock()
+    indice_atual = 0
+    executando = True
+
+    while executando:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                executando = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    executando = False
+                elif event.key in (pygame.K_SPACE, pygame.K_RIGHT):
+                    indice_atual = min(indice_atual + 1, len(caminho) - 1)
+
+        desenhar_visualizacao(screen, fonts, caminho, interseccao, indice_atual)
+        pygame.display.flip()
+        clock.tick(30)
+
+    pygame.quit()
+
+
 def main() -> None:
     pos_goleiro_inicial = (-50.0, 0.0)
     vel_goleiro_inicial = (0.0, 0.0)
@@ -356,6 +536,7 @@ def main() -> None:
         return
 
     imprimir_solucao(final, interseccao, ciclo_interseccao, total_expandidos)
+    executar_visualizacao(reconstruir_caminho(final), interseccao)
 
 
 if __name__ == "__main__":
